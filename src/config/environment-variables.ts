@@ -20,31 +20,14 @@ export class EnvironmentVariables {
   @IsInt()
   @Min(1)
   @Max(65535)
-  PORT: number = 3000;
+  PORT!: number;
 
   @IsEnum(NodeEnvironment)
   NODE_ENV: NodeEnvironment = NodeEnvironment.Development;
 
   @IsString()
   @IsNotEmpty()
-  DB_HOST!: string;
-
-  @IsInt()
-  @Min(1)
-  @Max(65535)
-  DB_PORT!: number;
-
-  @IsString()
-  @IsNotEmpty()
-  DB_USERNAME!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  DB_PASSWORD!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  DB_DATABASE!: string;
+  MONGODB_URI!: string;
 }
 
 export function validate(
@@ -54,8 +37,7 @@ export function validate(
     enableImplicitConversion: true,
   });
   const errors = validateSync(validatedConfig, { whitelist: true });
-  if (errors.length > 0) {
+  if (errors.length > 0)
     throw new Error(`Invalid environment variables: ${errors.toString()}`);
-  }
   return validatedConfig;
 }

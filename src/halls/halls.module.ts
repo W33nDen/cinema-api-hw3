@@ -1,12 +1,17 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { MongooseModule } from '@nestjs/mongoose';
 import { HallsController } from './halls.controller';
 import { HallsService } from './halls.service';
-import { HallEntity } from './entities/hall-record.entity';
-import { ShowingEntity } from '../showings/entities/showing-record.entity';
+import { Hall, HallSchema } from '../schemas/hall.schema';
+import { Showing, ShowingSchema } from '../schemas/showing.schema';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([HallEntity, ShowingEntity])],
+  imports: [
+    MongooseModule.forFeature([
+      { name: Hall.name, schema: HallSchema },
+      { name: Showing.name, schema: ShowingSchema },
+    ]),
+  ],
   controllers: [HallsController],
   providers: [HallsService],
   exports: [HallsService],

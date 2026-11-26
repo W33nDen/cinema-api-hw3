@@ -4,156 +4,154 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, QueryFailedError, Repository } from 'typeorm';
-import { HallsService } from '../halls/halls.service';
-import { Seat } from '../halls/entities/seat.entity';
-import { ShowingEntity } from '../showings/entities/showing-record.entity';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, Types } from 'mongoose';
+import { Hall } from '../schemas/hall.schema';
+import {
+  Showing,
+  ShowingBooking,
+  ShowingSeat,
+} from '../schemas/showing.schema';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { Booking, SeatStatus } from './entities/booking.entity';
-import { BookingEntity } from './entities/booking-record.entity';
-import { BookingSeatEntity } from './entities/booking-seat.entity';
 
-const seatKey = (seat: Seat) => `${seat.row}:${seat.seat}`;
-const seatLabel = (seat: Seat) => `ряд ${seat.row}, місце ${seat.seat}`;
-const MAX_INT = 2_147_483_647;
+type LeanBooking = Pick<
+  ShowingBooking,
+  'seats' | 'totalPrice' | 'createdAt'
+> & {
+  _id: Types.ObjectId;
+};
+
+type LeanShowingBookings = {
+  _id: Types.ObjectId;
+  bookings?: LeanBooking[];
+};
+
+type LeanShowingSeats = {
+  seats: ShowingSeat[];
+};
+
+type PopulatedHall = Pick<Hall, 'rows' | 'seatsPerRow'>;
+
+type LeanShowingForBooking = {
+  hall: PopulatedHall;
+  price: number;
+};
 
 @Injectable()
 export class BookingsService {
   constructor(
-    @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly hallsService: HallsService,
-    @InjectRepository(BookingEntity)
-    private readonly bookings: Repository<BookingEntity>,
-    @InjectRepository(BookingSeatEntity)
-    private readonly bookingSeats: Repository<BookingSeatEntity>,
-    @InjectRepository(ShowingEntity)
-    private readonly showings: Repository<ShowingEntity>,
+    @InjectModel(Showing.name) private readonly showings: Model<Showing>,
   ) {}
 
   async findAll(): Promise<Booking[]> {
-    const rows = await this.bookings.find({
-      relations: { seats: true },
-      order: { createdAt: 'ASC', id: 'ASC' },
-    });
-    return rows.map((row) => this.toView(row));
+    const rows = (await this.showings
+      .find({}, { bookings: 1 })
+      .lean()) as unknown as LeanShowingBookings[];
+    return rows.flatMap((row) =>
+      (row.bookings ?? []).map((booking) => this.view(booking, row._id)),
+    );
   }
 
-  async findByShowing(showingId: string): Promise<Booking[]> {
-    await this.requireShowing(showingId);
-    const rows = await this.bookings.find({
-      where: { showingId },
-      relations: { seats: true },
-      order: { createdAt: 'ASC', id: 'ASC' },
-    });
-    return rows.map((row) => this.toView(row));
+  async findByShowing(id: string): Promise<Booking[]> {
+    const row = (await this.showings
+      .findById(id, { bookings: 1 })
+      .lean()) as unknown as LeanShowingBookings | null;
+    if (!row) throw new NotFoundException('Сеанс не знайдено');
+    return (row.bookings ?? []).map((booking) => this.view(booking, row._id));
+  }
+
+  async getSeatMap(id: string): Promise<SeatStatus[]> {
+    const row = (await this.showings
+      .findById(id, { seats: 1 })
+      .lean()) as unknown as LeanShowingSeats | null;
+    if (!row) throw new NotFoundException('Сеанс не знайдено');
+    return row.seats.map((seat) => ({
+      row: seat.row,
+      seat: seat.seat,
+      isBooked: !!seat.bookingId,
+    }));
   }
 
   async create(showingId: string, dto: CreateBookingDto): Promise<Booking> {
-    try {
-      return await this.dataSource.transaction(async (manager) => {
-        // Never use injected repositories inside a transaction: they can use
-        // another pooled connection and their writes would not be rolled back.
-        const showingRepo = manager.getRepository(ShowingEntity);
-        const bookingRepo = manager.getRepository(BookingEntity);
-        const seatRepo = manager.getRepository(BookingSeatEntity);
-        const showing = await showingRepo.findOne({
-          where: { id: showingId },
-          relations: { hall: true },
-        });
-        if (!showing) {
-          throw new NotFoundException(`Сеанс з id ${showingId} не знайдено`);
-        }
-        const hall = showing.hall;
-        const seats: Seat[] = dto.seats.map(({ row, seat }) => ({ row, seat }));
-        const outside = seats.filter(
-          (seat) => !this.hallsService.hasSeat(hall, seat),
-        );
-        if (outside.length) {
-          throw new BadRequestException(
-            `Місць немає в залі "${hall.name}" (${hall.rows} рядів × ${hall.seatsPerRow} місць): ${outside.map(seatLabel).join('; ')}`,
-          );
-        }
-        const totalPrice = showing.price * seats.length;
-        if (!Number.isSafeInteger(totalPrice) || totalPrice > MAX_INT) {
-          throw new BadRequestException(
-            'Загальна сума бронювання перевищує допустиме значення',
-          );
-        }
-        const booking = await bookingRepo.save(
-          bookingRepo.create({ showingId, totalPrice }),
-        );
-        const seatRows = seats.map((seat) =>
-          seatRepo.create({
-            bookingId: booking.id,
-            showingId,
-            row: seat.row,
-            seat: seat.seat,
-          }),
-        );
-        // The unique index arbitrates simultaneous requests; no check-then-write race.
-        await seatRepo.insert(seatRows);
-        booking.seats = seatRows;
-        return this.toView(booking);
-      });
-    } catch (error) {
-      // Reaching here means TypeORM has already rolled the whole transaction back.
-      if (error instanceof QueryFailedError) {
-        const driverError = error.driverError as {
-          code?: string;
-          constraint?: string;
-        };
-        if (
-          driverError.code === '23505' &&
-          driverError.constraint === 'uq_booking_seats_showing_row_seat'
-        ) {
-          throw new ConflictException('Одне або кілька місць уже заброньовані');
-        }
-      }
-      throw error;
-    }
-  }
-
-  async getSeatMap(showingId: string): Promise<SeatStatus[]> {
-    const showing = await this.showings.findOne({
-      where: { id: showingId },
-      relations: { hall: true },
-    });
-    if (!showing) {
-      throw new NotFoundException(`Сеанс з id ${showingId} не знайдено`);
-    }
-    const booked = new Set(
-      (await this.bookingSeats.findBy({ showingId })).map(seatKey),
+    const dup = new Set(dto.seats.map((seat) => `${seat.row}:${seat.seat}`));
+    if (dup.size !== dto.seats.length)
+      throw new BadRequestException('Місце повторюється');
+    const current = (await this.showings
+      .findById(showingId, { hall: 1, price: 1 })
+      .populate('hall', 'rows seatsPerRow')
+      .lean()) as unknown as LeanShowingForBooking | null;
+    if (!current) throw new NotFoundException('Сеанс не знайдено');
+    const { hall } = current;
+    if (
+      dto.seats.some(
+        (seat) => seat.row > hall.rows || seat.seat > hall.seatsPerRow,
+      )
+    )
+      throw new BadRequestException('Місце відсутнє в залі');
+    const totalPrice = current.price * dto.seats.length;
+    if (!Number.isSafeInteger(totalPrice))
+      throw new BadRequestException('Некоректна загальна сума');
+    const bookingId = new Types.ObjectId();
+    const createdAt = new Date();
+    const result = await this.showings.updateOne(
+      {
+        _id: new Types.ObjectId(showingId),
+        $and: dto.seats.map((seat) => ({
+          seats: {
+            $elemMatch: { row: seat.row, seat: seat.seat, bookingId: null },
+          },
+        })),
+      },
+      {
+        $set: { 'seats.$[target].bookingId': bookingId },
+        $push: {
+          bookings: { _id: bookingId, seats: dto.seats, totalPrice, createdAt },
+        },
+      },
+      {
+        arrayFilters: [
+          {
+            $or: dto.seats.map((seat) => ({
+              'target.row': seat.row,
+              'target.seat': seat.seat,
+              'target.bookingId': null,
+            })),
+          },
+        ],
+      },
     );
-    return this.hallsService
-      .getSeats(showing.hall)
-      .map((seat) => ({ ...seat, isBooked: booked.has(seatKey(seat)) }));
+    if (result.matchedCount !== 1)
+      throw new ConflictException('Одне або кілька місць уже заброньовані');
+    return {
+      id: String(bookingId),
+      showingId,
+      seats: dto.seats,
+      totalPrice,
+      createdAt: createdAt.toISOString(),
+    };
   }
 
   async remove(id: string): Promise<void> {
-    const { affected } = await this.bookings.delete(id);
-    if (!affected) {
-      throw new NotFoundException(`Бронювання з id ${id} не знайдено`);
-    }
-    // PostgreSQL ON DELETE CASCADE removes the seats, not a service-side loop.
+    const result = await this.showings.updateOne(
+      { 'bookings._id': new Types.ObjectId(id) },
+      {
+        $set: { 'seats.$[seat].bookingId': null },
+        $pull: { bookings: { _id: new Types.ObjectId(id) } },
+      },
+      { arrayFilters: [{ 'seat.bookingId': new Types.ObjectId(id) }] },
+    );
+    if (result.matchedCount !== 1)
+      throw new NotFoundException('Бронювання не знайдено');
   }
 
-  private async requireShowing(id: string): Promise<ShowingEntity> {
-    const showing = await this.showings.findOneBy({ id });
-    if (!showing) throw new NotFoundException(`Сеанс з id ${id} не знайдено`);
-    return showing;
-  }
-
-  private toView(row: BookingEntity): Booking {
+  private view(booking: LeanBooking, showing: Types.ObjectId): Booking {
     return {
-      id: row.id,
-      showingId: row.showingId,
-      seats: (row.seats ?? []).map((seat) => ({
-        row: seat.row,
-        seat: seat.seat,
-      })),
-      totalPrice: row.totalPrice,
-      createdAt: row.createdAt.toISOString(),
+      id: String(booking._id),
+      showingId: String(showing),
+      seats: booking.seats.map((seat) => ({ row: seat.row, seat: seat.seat })),
+      totalPrice: booking.totalPrice,
+      createdAt: booking.createdAt.toISOString(),
     };
   }
 }

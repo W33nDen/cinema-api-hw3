@@ -4,69 +4,74 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, Types } from 'mongoose';
 import { CreateFilmDto } from './dto/create-film.dto';
 import { UpdateFilmDto } from './dto/update-film.dto';
-import { FilmEntity } from './entities/film-record.entity';
 import { Film } from './entities/film.entity';
-import { ShowingEntity } from '../showings/entities/showing-record.entity';
+import {
+  Film as FilmDocumentClass,
+  FilmDocument,
+} from '../schemas/film.schema';
+import { Showing, ShowingDocument } from '../schemas/showing.schema';
 
 @Injectable()
 export class FilmsService {
   private readonly logger = new Logger(FilmsService.name);
-
   constructor(
-    @InjectRepository(FilmEntity)
-    private readonly films: Repository<FilmEntity>,
-    @InjectRepository(ShowingEntity)
-    private readonly showings: Repository<ShowingEntity>,
+    @InjectModel(FilmDocumentClass.name)
+    private readonly films: Model<FilmDocument>,
+    @InjectModel(Showing.name)
+    private readonly showings: Model<ShowingDocument>,
   ) {}
 
+  private toFilm(doc: FilmDocument): Film {
+    return {
+      id: doc._id.toString(),
+      title: doc.title,
+      durationMinutes: doc.durationMinutes,
+      releaseYear: doc.releaseYear,
+    };
+  }
+
   async create(dto: CreateFilmDto): Promise<Film> {
-    const film = await this.films.save(this.films.create(dto));
-    this.logger.log(`Створено фільм ${film.id}`);
-    return film;
+    const film = await this.films.create(dto);
+    this.logger.log(`Створено фільм ${String(film._id)}`);
+    return this.toFilm(film);
   }
 
-  findAll(): Promise<Film[]> {
-    return this.films.find({ order: { title: 'ASC', id: 'ASC' } });
+  async findAll(): Promise<Film[]> {
+    const docs = await this.films.find().sort({ title: 1, _id: 1 }).exec();
+    return docs.map((doc) => this.toFilm(doc));
   }
 
-  findById(id: string): Promise<Film | null> {
-    return this.films.findOneBy({ id });
+  async findById(id: string): Promise<Film | null> {
+    if (!Types.ObjectId.isValid(id)) return null;
+    const doc = await this.films.findById(id).exec();
+    return doc ? this.toFilm(doc) : null;
   }
 
   async findOne(id: string): Promise<Film> {
     const film = await this.findById(id);
-    if (!film) {
-      throw new NotFoundException(`Фільм з id ${id} не знайдено`);
-    }
+    if (!film) throw new NotFoundException(`Фільм з id ${id} не знайдено`);
     return film;
   }
 
   async update(id: string, dto: UpdateFilmDto): Promise<Film> {
-    const film = await this.findOne(id);
-    Object.assign(film, dto);
-    return this.films.save(film);
+    const doc = await this.films
+      .findByIdAndUpdate(id, dto, { new: true, runValidators: true })
+      .exec();
+    if (!doc) throw new NotFoundException(`Фільм з id ${id} не знайдено`);
+    return this.toFilm(doc);
   }
 
   async remove(id: string): Promise<void> {
     await this.findOne(id);
-    if (await this.showings.countBy({ filmId: id })) {
+    if (await this.showings.exists({ film: new Types.ObjectId(id) })) {
       throw new ConflictException(
         `Фільм з id ${id} не можна видалити: на нього є сеанси`,
       );
     }
-    try {
-      await this.films.delete(id);
-    } catch (error) {
-      if ((error as { code?: string }).code === '23503') {
-        throw new ConflictException(
-          `Фільм з id ${id} не можна видалити: на нього є сеанси`,
-        );
-      }
-      throw error;
-    }
+    await this.films.findByIdAndDelete(id).exec();
   }
 }

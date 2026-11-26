@@ -1,15 +1,18 @@
 import { Module } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { createDatabaseOptions } from './database-options';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { MongooseModule } from '@nestjs/mongoose';
+import { EnvironmentVariables } from '../config/environment-variables';
 
 @Module({
   imports: [
-    TypeOrmModule.forRootAsync({
+    MongooseModule.forRootAsync({
+      imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: createDatabaseOptions,
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) => ({
+        uri: config.get('MONGODB_URI', { infer: true }),
+      }),
     }),
   ],
-  exports: [TypeOrmModule],
+  exports: [MongooseModule],
 })
 export class DatabaseModule {}

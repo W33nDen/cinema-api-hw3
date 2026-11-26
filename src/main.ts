@@ -26,9 +26,9 @@ async function bootstrap() {
   const config = new DocumentBuilder()
     .setTitle('Cinema API')
     .setDescription(
-      'Розклад сеансів із пагінацією та транзакційне бронювання місць (PostgreSQL + TypeORM)',
+      'Розклад сеансів із пагінацією та атомарне бронювання місць (MongoDB + Mongoose)',
     )
-    .setVersion('2.0')
+    .setVersion('3.0')
     .build();
 
   const documentFactory = () => SwaggerModule.createDocument(app, config);

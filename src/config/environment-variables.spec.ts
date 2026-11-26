@@ -1,26 +1,21 @@
-import { validate } from './environment-variables';
+import { NodeEnvironment, validate } from './environment-variables';
 
 const validEnvironment = {
   PORT: '3000',
   NODE_ENV: 'test',
-  DB_HOST: 'localhost',
-  DB_PORT: '5432',
-  DB_USERNAME: 'cinema',
-  DB_PASSWORD: 'cinema_password',
-  DB_DATABASE: 'cinema_test',
+  MONGODB_URI: 'mongodb://127.0.0.1:27027/cinema_test',
 };
 
 describe('Environment configuration', () => {
-  it('validates and converts numeric connection parameters', () => {
+  it('validates and converts the port while preserving the MongoDB URI', () => {
     expect(validate(validEnvironment)).toMatchObject({
       PORT: 3000,
-      NODE_ENV: 'test',
-      DB_PORT: 5432,
-      DB_DATABASE: 'cinema_test',
+      NODE_ENV: NodeEnvironment.Test,
+      MONGODB_URI: validEnvironment.MONGODB_URI,
     });
   });
 
-  it.each(['DB_HOST', 'DB_PORT', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE'])(
+  it.each(['PORT', 'MONGODB_URI'])(
     'fails when required %s is missing',
     (key) => {
       const environment: Record<string, unknown> = { ...validEnvironment };
@@ -29,18 +24,26 @@ describe('Environment configuration', () => {
     },
   );
 
-  it.each(['DB_HOST', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE'])(
-    'fails when required %s is empty',
-    (key) => {
-      expect(() => validate({ ...validEnvironment, [key]: '' })).toThrow(key);
+  it('fails when MONGODB_URI is empty', () => {
+    expect(() => validate({ ...validEnvironment, MONGODB_URI: '' })).toThrow(
+      'MONGODB_URI',
+    );
+  });
+
+  it.each(['0', '65536', '1.5', 'abc', ''])(
+    'rejects invalid PORT %j',
+    (port) => {
+      expect(() => validate({ ...validEnvironment, PORT: port })).toThrow(
+        'PORT',
+      );
     },
   );
 
-  it.each(['0', '65536', '1.5', 'abc', ''])(
-    'rejects invalid DB_PORT %s',
-    (port) => {
-      expect(() => validate({ ...validEnvironment, DB_PORT: port })).toThrow(
-        'DB_PORT',
+  it.each(['development', 'production', 'test'])(
+    'accepts NODE_ENV=%s',
+    (mode) => {
+      expect(validate({ ...validEnvironment, NODE_ENV: mode }).NODE_ENV).toBe(
+        mode,
       );
     },
   );

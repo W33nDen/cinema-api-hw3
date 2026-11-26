@@ -3,153 +3,164 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import {
-  DataSource,
-  EntityManager,
-  QueryFailedError,
-  Repository,
-} from 'typeorm';
-import { HallEntity } from '../halls/entities/hall-record.entity';
-import { HallsService } from '../halls/halls.service';
-import { ShowingEntity } from '../showings/entities/showing-record.entity';
-import { BookingsService } from './bookings.service';
-import { BookingEntity } from './entities/booking-record.entity';
-import { BookingSeatEntity } from './entities/booking-seat.entity';
-import { Booking } from './entities/booking.entity';
+import { Types } from 'mongoose';
 
-const showingId = '11111111-1111-4111-8111-111111111111';
-const bookingId = '22222222-2222-4222-8222-222222222222';
+jest.mock('@nestjs/mongoose', () => ({
+  InjectModel: () => () => undefined,
+  Prop: () => () => undefined,
+  Schema: () => () => undefined,
+  SchemaFactory: { createForClass: () => ({}) },
+}));
+
+import { BookingsService } from './bookings.service';
+
+type SeatCondition = {
+  seats: { $elemMatch: { row: number; seat: number; bookingId: null } };
+};
+type UpdateFilter = {
+  _id?: Types.ObjectId;
+  $and?: SeatCondition[];
+  'bookings._id'?: Types.ObjectId;
+};
+type UpdateDocument = {
+  $push?: { bookings: Record<string, unknown> };
+  $set?: Record<string, unknown>;
+  $pull?: { bookings: { _id: Types.ObjectId } };
+};
+type UpdateOptions = { arrayFilters: Array<Record<string, unknown>> };
+type UpdateResult = { matchedCount: number };
+type QueryMock = {
+  populate: jest.MockedFunction<(path: string, select: string) => QueryMock>;
+  lean: jest.MockedFunction<() => Promise<unknown>>;
+};
+
+type ShowingsMock = {
+  findById: jest.MockedFunction<
+    (id: string, projection?: Record<string, number>) => QueryMock
+  >;
+  find: jest.Mock;
+  updateOne: jest.Mock<
+    Promise<UpdateResult>,
+    [UpdateFilter, UpdateDocument, UpdateOptions]
+  >;
+};
+
+const showingId = new Types.ObjectId().toHexString();
+const bookingId = new Types.ObjectId();
 
 describe('BookingsService', () => {
   let service: BookingsService;
-  let showing: ShowingEntity | null;
-  let findShowing: jest.Mock;
-  let insertSeats: jest.Mock;
-  let saveBooking: jest.Mock;
-  let transaction: jest.Mock;
-  let getRepository: jest.Mock;
+  let showings: ShowingsMock;
+  let currentQuery: QueryMock;
 
   beforeEach(() => {
-    const hall = Object.assign(new HallEntity(), {
-      id: '33333333-3333-4333-8333-333333333333',
-      name: 'Зал 1',
-      rows: 3,
-      seatsPerRow: 5,
-    });
-    showing = Object.assign(new ShowingEntity(), {
-      id: showingId,
-      hall,
-      price: 12500,
-    });
-    findShowing = jest.fn(() => Promise.resolve(showing));
-    const showingRepository = { findOne: findShowing };
-    saveBooking = jest.fn((entity: BookingEntity) =>
-      Promise.resolve(
-        Object.assign(entity, {
-          id: bookingId,
-          createdAt: new Date('2026-11-12T12:00:00Z'),
-        }),
+    currentQuery = {
+      populate: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(showingId),
+        hall: { rows: 3, seatsPerRow: 5 },
+        price: 125,
+      }),
+    };
+    showings = {
+      findById: jest.fn((id: string) =>
+        id === showingId
+          ? currentQuery
+          : {
+              populate: jest.fn().mockReturnThis(),
+              lean: jest.fn().mockResolvedValue(null),
+            },
       ),
-    );
-    const bookingRepository = {
-      create: (dto: Partial<BookingEntity>) =>
-        Object.assign(new BookingEntity(), dto),
-      save: saveBooking,
+      find: jest.fn(),
+      updateOne: jest
+        .fn<
+          Promise<UpdateResult>,
+          [UpdateFilter, UpdateDocument, UpdateOptions]
+        >()
+        .mockResolvedValue({ matchedCount: 1 }),
     };
-    insertSeats = jest.fn(() =>
-      Promise.resolve({ identifiers: [], generatedMaps: [], raw: [] }),
-    );
-    const seatRepository = {
-      create: (dto: Partial<BookingSeatEntity>) =>
-        Object.assign(new BookingSeatEntity(), dto),
-      insert: insertSeats,
-    };
-    getRepository = jest.fn((entity: unknown) => {
-      if (entity === ShowingEntity) return showingRepository;
-      if (entity === BookingEntity) return bookingRepository;
-      if (entity === BookingSeatEntity) return seatRepository;
-      throw new Error('Unexpected transaction repository');
-    });
-    const manager = { getRepository } as unknown as EntityManager;
-    transaction = jest.fn(
-      async (callback: (manager: EntityManager) => Promise<Booking>) =>
-        callback(manager),
-    );
-    const dataSource = { transaction } as unknown as DataSource;
-    const halls = new HallsService(
-      {} as Repository<HallEntity>,
-      {} as Repository<ShowingEntity>,
-    );
-    // Reads are intentionally separate from transaction repositories.
-    service = new BookingsService(
-      dataSource,
-      halls,
-      {} as Repository<BookingEntity>,
-      {} as Repository<BookingSeatEntity>,
-      {} as Repository<ShowingEntity>,
-    );
+    service = new BookingsService(showings as never);
   });
 
-  it('uses transaction-scoped repositories and computes price × seat count', async () => {
+  it('creates a booking with the calculated total and one atomic seat update', async () => {
     const booking = await service.create(showingId, {
       seats: [
         { row: 1, seat: 1 },
         { row: 1, seat: 2 },
       ],
     });
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(getRepository).toHaveBeenCalledWith(BookingEntity);
-    expect(getRepository).toHaveBeenCalledWith(BookingSeatEntity);
-    expect(booking.totalPrice).toBe(25000);
-    expect(booking.seats).toEqual([
-      { row: 1, seat: 1 },
-      { row: 1, seat: 2 },
-    ]);
-    expect(insertSeats).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({ bookingId, showingId, row: 1, seat: 1 }),
-        expect.objectContaining({ bookingId, showingId, row: 1, seat: 2 }),
-      ]),
+
+    expect(currentQuery.populate).toHaveBeenCalledWith(
+      'hall',
+      'rows seatsPerRow',
     );
+    expect(showings.updateOne).toHaveBeenCalledTimes(1);
+    const [filter, update, options] = showings.updateOne.mock.calls[0];
+    expect(filter._id).toEqual(new Types.ObjectId(showingId));
+    expect(filter.$and).toEqual([
+      { seats: { $elemMatch: { row: 1, seat: 1, bookingId: null } } },
+      { seats: { $elemMatch: { row: 1, seat: 2, bookingId: null } } },
+    ]);
+    expect(update.$push?.bookings).toMatchObject({
+      seats: [
+        { row: 1, seat: 1 },
+        { row: 1, seat: 2 },
+      ],
+      totalPrice: 250,
+    });
+    expect(update.$set?.['seats.$[target].bookingId']).toBeInstanceOf(
+      Types.ObjectId,
+    );
+    expect(options.arrayFilters).toEqual([
+      {
+        $or: [
+          { 'target.row': 1, 'target.seat': 1, 'target.bookingId': null },
+          { 'target.row': 1, 'target.seat': 2, 'target.bookingId': null },
+        ],
+      },
+    ]);
+    expect(booking).toMatchObject({
+      showingId,
+      totalPrice: 250,
+      seats: [
+        { row: 1, seat: 1 },
+        { row: 1, seat: 2 },
+      ],
+    });
+    expect(Types.ObjectId.isValid(booking.id)).toBe(true);
   });
 
-  it('rejects seats outside the hall before any booking write', async () => {
-    await expect(
-      service.create(showingId, { seats: [{ row: 4, seat: 1 }] }),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(saveBooking).not.toHaveBeenCalled();
-    expect(insertSeats).not.toHaveBeenCalled();
-  });
-
-  it('rejects missing showings before writing', async () => {
-    showing = null;
-    await expect(
-      service.create(showingId, { seats: [{ row: 1, seat: 1 }] }),
-    ).rejects.toBeInstanceOf(NotFoundException);
-    expect(saveBooking).not.toHaveBeenCalled();
-  });
-
-  it('guards the PostgreSQL integer range for calculated totalPrice', async () => {
-    if (showing) showing.price = 2_147_483_647;
+  it('rejects duplicate seats before reading or writing MongoDB', async () => {
     await expect(
       service.create(showingId, {
         seats: [
           { row: 1, seat: 1 },
-          { row: 1, seat: 2 },
+          { row: 1, seat: 1 },
         ],
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(saveBooking).not.toHaveBeenCalled();
+    expect(showings.findById).not.toHaveBeenCalled();
+    expect(showings.updateOne).not.toHaveBeenCalled();
   });
 
-  it('translates only the booking-seat unique constraint into a clean 409', async () => {
-    const driverError = Object.assign(new Error('SQL duplicate key details'), {
-      code: '23505',
-      constraint: 'uq_booking_seats_showing_row_seat',
-    });
-    insertSeats.mockRejectedValueOnce(
-      new QueryFailedError('INSERT', [], driverError),
-    );
+  it('rejects seats outside the hall before the atomic update', async () => {
+    await expect(
+      service.create(showingId, { seats: [{ row: 4, seat: 1 }] }),
+    ).rejects.toEqual(new BadRequestException('Місце відсутнє в залі'));
+    expect(showings.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing showing before any write', async () => {
+    await expect(
+      service.create(new Types.ObjectId().toHexString(), {
+        seats: [{ row: 1, seat: 1 }],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(showings.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('maps a failed atomic match to a seat conflict without creating a booking', async () => {
+    showings.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
     await expect(
       service.create(showingId, { seats: [{ row: 1, seat: 1 }] }),
     ).rejects.toEqual(
@@ -157,11 +168,23 @@ describe('BookingsService', () => {
     );
   });
 
-  it('does not disguise unrelated database failures as a seat conflict', async () => {
-    const error = new Error('Connection interrupted');
-    insertSeats.mockRejectedValueOnce(error);
+  it('clears the booked seat and pulls the embedded booking atomically', async () => {
+    await service.remove(bookingId.toHexString());
+    const [filter, update, options] = showings.updateOne.mock.calls[0];
+    expect(filter).toEqual({ 'bookings._id': bookingId });
+    expect(update).toEqual({
+      $set: { 'seats.$[seat].bookingId': null },
+      $pull: { bookings: { _id: bookingId } },
+    });
+    expect(options).toEqual({
+      arrayFilters: [{ 'seat.bookingId': bookingId }],
+    });
+  });
+
+  it('returns 404 when removing an unknown booking', async () => {
+    showings.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
     await expect(
-      service.create(showingId, { seats: [{ row: 1, seat: 1 }] }),
-    ).rejects.toBe(error);
+      service.remove(bookingId.toHexString()),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });

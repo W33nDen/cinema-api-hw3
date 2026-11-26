@@ -1,12 +1,17 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { MongooseModule } from '@nestjs/mongoose';
 import { FilmsController } from './films.controller';
 import { FilmsService } from './films.service';
-import { FilmEntity } from './entities/film-record.entity';
-import { ShowingEntity } from '../showings/entities/showing-record.entity';
+import { Film, FilmSchema } from '../schemas/film.schema';
+import { Showing, ShowingSchema } from '../schemas/showing.schema';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([FilmEntity, ShowingEntity])],
+  imports: [
+    MongooseModule.forFeature([
+      { name: Film.name, schema: FilmSchema },
+      { name: Showing.name, schema: ShowingSchema },
+    ]),
+  ],
   controllers: [FilmsController],
   providers: [FilmsService],
   exports: [FilmsService],
