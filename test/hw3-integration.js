@@ -116,6 +116,9 @@ async function main() {
   assert.equal(film.releaseYear, 2024);
   assertNoPrivateIds('create film', film);
 
+  await expectStatus('PATCH', `/films/${state.filmId}`, { title: null }, 400);
+  await expectStatus('PATCH', `/films/${state.filmId}`, { durationMinutes: null }, 400);
+
   const hallName = `HW3 integration hall ${suffix}`;
   const hall = (await request('POST', '/halls', {
     name: hallName,

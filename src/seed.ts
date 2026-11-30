@@ -92,7 +92,6 @@ async function seed(): Promise<void> {
         $setOnInsert: {
           _id: ids.hallRed,
           name: 'Red Hall',
-          nameNormalized: 'red hall',
           rows: 5,
           seatsPerRow: 8,
         },
@@ -105,7 +104,6 @@ async function seed(): Promise<void> {
         $setOnInsert: {
           _id: ids.hallBlue,
           name: 'Blue Hall',
-          nameNormalized: 'blue hall',
           rows: 4,
           seatsPerRow: 6,
         },

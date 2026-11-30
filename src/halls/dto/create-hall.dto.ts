@@ -19,7 +19,7 @@ const trim = ({ value }: { value: unknown }): unknown =>
 export class CreateHallDto {
   @ApiProperty({
     example: 'Зал 1',
-    description: 'Назва залу, унікальна серед залів (без урахування регістру)',
+    description: 'Назва залу, унікальна серед залів',
     maxLength: 100,
   })
   @Transform(trim)

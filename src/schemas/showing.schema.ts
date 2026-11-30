@@ -8,17 +8,26 @@ import { Hall } from './hall.schema';
 export class ShowingSeat {
   @Prop({ required: true, min: 1, type: Number }) row!: number;
   @Prop({ required: true, min: 1, type: Number }) seat!: number;
-  @Prop({ type: Types.ObjectId, ref: 'Booking', default: null })
+  @Prop({ type: Types.ObjectId, default: null })
   bookingId!: Types.ObjectId | null;
 }
 export const ShowingSeatSchema = SchemaFactory.createForClass(ShowingSeat);
+
+/** A seat entry stored inside an embedded booking snapshot. */
+@Schema({ _id: false, versionKey: false })
+export class ShowingBookingSeat {
+  @Prop({ required: true, min: 1, type: Number }) row!: number;
+  @Prop({ required: true, min: 1, type: Number }) seat!: number;
+}
+export const ShowingBookingSeatSchema =
+  SchemaFactory.createForClass(ShowingBookingSeat);
 
 /** A booking snapshot embedded in its showing. */
 @Schema({ _id: true, versionKey: false })
 export class ShowingBooking {
   _id!: Types.ObjectId;
-  @Prop({ type: [{ row: Number, seat: Number }], required: true, _id: false })
-  seats!: Array<{ row: number; seat: number }>;
+  @Prop({ type: [ShowingBookingSeatSchema], required: true })
+  seats!: ShowingBookingSeat[];
   @Prop({ required: true, min: 1, type: Number }) totalPrice!: number;
   @Prop({ required: true, default: Date.now, type: Date }) createdAt!: Date;
 }

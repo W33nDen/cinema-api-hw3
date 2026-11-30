@@ -2,6 +2,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -15,7 +16,7 @@ import {
 import { Showing, ShowingDocument } from '../schemas/showing.schema';
 
 @Injectable()
-export class HallsService {
+export class HallsService implements OnModuleInit {
   constructor(
     @InjectModel(HallDocumentClass.name)
     private readonly halls: Model<HallDocument>,
@@ -32,12 +33,18 @@ export class HallsService {
     };
   }
 
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.halls.collection.dropIndex('nameNormalized_1');
+    } catch (error) {
+      const code = (error as { code?: number }).code;
+      if (code !== 27 && code !== 26) throw error;
+    }
+  }
+
   async create(dto: CreateHallDto): Promise<Hall> {
     try {
-      const document = await this.halls.create({
-        ...dto,
-        nameNormalized: dto.name.trim().toLocaleLowerCase(),
-      });
+      const document = await this.halls.create(dto);
       return this.toHall(document);
     } catch (error) {
       if ((error as { code?: number }).code === 11000)
